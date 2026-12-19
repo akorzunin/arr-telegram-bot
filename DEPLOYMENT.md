@@ -1,27 +1,35 @@
 # Deployment
 
-The normal release path is `.github/workflows/image.yml`: push to `master`, wait
-for **Publish bot image** to succeed, then deploy its matching immutable images:
+Push to `master` and watch `.github/workflows/image.yml`. After tests pass and
+both images publish, the `deploy` job sends the same commit SHA to the workstation
+using its restricted SSH deploy key. It pulls the matching immutable images:
 
 - `ghcr.io/akorzunin/arr-telegram-bot:COMMIT_SHA`
 - `ghcr.io/akorzunin/arr-telegram-bot:worker-COMMIT_SHA`
 
-The workflow authenticates to GHCR using Actions' own `GITHUB_TOKEN`. Local `gh`
-CLI authentication is independent of Git push and workflow publishing credentials.
+The rollout updates only the running bot and preparation worker, not the ARR apps.
+It leaves a stopped worker stopped and stores the successful SHA as `ARR_BOT_VERSION`
+in `/srv/deploy/arr/.env`, so later Ansible runs keep using that release. There is
+no per-release `compose.yaml` change. With no SHA pin, Compose falls back to
+`:master` and `:worker-master`, which CI publishes after both SHA tags. The fallback
+tags move independently; CI deploys by SHA so the two services stay matched.
+A local Compose override that selects other images prevents the automatic rollout.
 
-Update both image pins in `../ansible-playbooks/playbooks/arr/compose.yaml` and the
-workstation's `/srv/deploy/arr/compose.yaml`. Recreate only the affected services:
+One-time setup lives in `../ansible-playbooks/playbooks/arr/deploy-bot-ci.yaml`.
+The GitHub `workstation` environment allows deployments from `master` only and
+contains `ARR_DEPLOY_HOST`, `ARR_DEPLOY_PORT`, `ARR_DEPLOY_USER`, `ARR_DEPLOY_KEY`,
+and `ARR_DEPLOY_KNOWN_HOSTS` secrets. Pin the workstation's verified SSH host key;
+never populate `known_hosts` from an unverified key in CI. Publishing to GHCR uses
+Actions' own `GITHUB_TOKEN`, not the workstation SSH credentials.
+
+To roll back, run this on the workstation as the ARR deployment user, substituting
+a previously published full commit SHA:
 
 ```sh
-cd /srv/deploy/arr
-docker compose --profile bot --profile prepare pull bot prepare
-docker compose --profile bot --profile prepare up -d --no-deps bot prepare
+SSH_ORIGINAL_COMMAND=PREVIOUS_COMMIT_SHA /usr/local/bin/arr-bot-deploy
 ```
 
-Check for `compose.override.yaml` before deploying. A temporary local-build override
-was used for the item-ID/menu/magnet fixes; archive that override when switching to
-published images, otherwise Compose will keep selecting the local images. Rollback
-requires restoring the previous image pins and recreating these same two services.
+The next deployment from `master` replaces that pin again.
 
 ## Episode ordering and PGS subtitles
 
@@ -37,8 +45,9 @@ their published videos; no rebuild or download is needed. After release, verify
 `.sup` sidecars and external PGS streams in Jellyfin's media info for an already
 prepared episode. Unsupported image/styled codecs still remain in originals.
 
-Deploy after an active encode/validation completes to avoid restarting its work.
-Preserve the explicit NVIDIA device mappings in the workstation Compose file.
+Automatic deployment can interrupt an active encode or validation. Wait for it
+to finish before pushing to `master` when you need to preserve that work. Preserve
+the explicit NVIDIA device mappings in the workstation Compose file.
 
 ## GPU recovery
 

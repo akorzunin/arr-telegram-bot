@@ -7,11 +7,16 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    concurrency:
+      group: arr-image-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -40,3 +45,50 @@ jobs:
             ghcr.io/${{ github.repository }}:worker
             ghcr.io/${{ github.repository }}:worker-${{ github.sha }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: Publish master fallback tags
+        if: github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          if [[ $tip != "$GITHUB_SHA" ]]; then
+            echo 'Skipping fallback tags: a newer revision is on master.'
+            exit 0
+          fi
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          docker buildx imagetools create --tag "$image:worker-master" "$image:worker-$GITHUB_SHA"
+          docker buildx imagetools create --tag "$image:master" "$image:$GITHUB_SHA"
+
+  deploy:
+    needs: image
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: workstation
+    concurrency:
+      group: arr-workstation-deploy
+      cancel-in-progress: false
+    timeout-minutes: 15
+    steps:
+      - name: Deploy matching images over restricted SSH
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.ARR_DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.ARR_DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.ARR_DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.ARR_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.ARR_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          if [[ $tip != "$GITHUB_SHA" ]]; then
+            echo 'Skipping deployment: a newer revision is on master.'
+            exit 0
+          fi
+          : "${DEPLOY_HOST:?}" "${DEPLOY_PORT:?}" "${DEPLOY_USER:?}" "${DEPLOY_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15 \
+            -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" "$GITHUB_SHA"
