@@ -46,6 +46,7 @@ type rig struct {
 	transmissionReply map[string]any
 	manualFiles       []map[string]any
 	manualReprocess   []map[string]any
+	manualStatus      int
 }
 
 func setup(t *testing.T) *rig {
@@ -98,7 +99,7 @@ func (r *rig) serve(w http.ResponseWriter, q *http.Request) {
 		r.added = append(r.added, body)
 		reply = body
 	case path == "/api/v3/movie/81" && q.Method == "GET":
-		reply = map[string]any{"id": 81, "monitored": true, "hasFile": false}
+		reply = map[string]any{"id": 81, "title": "Film", "year": 2024, "monitored": true, "hasFile": false}
 		if r.movieDetail != nil {
 			reply = r.movieDetail
 		}
@@ -215,6 +216,10 @@ func (r *rig) serve(w http.ResponseWriter, q *http.Request) {
 	case path == "/api/v3/manualimport":
 		if q.Method == "POST" {
 			r.manualReprocess = maps(raw)
+			if r.manualStatus != 0 {
+				w.WriteHeader(r.manualStatus)
+				return
+			}
 		}
 		reply = r.manualFiles
 	case path == "/api/v3/command":

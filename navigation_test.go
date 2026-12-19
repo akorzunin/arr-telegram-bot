@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,7 +113,8 @@ func TestManualMagnetConfirmationAndImport(t *testing.T) {
 		t.Fatal("premature download")
 	}
 	r.action(t, "magnetadd")
-	if len(r.transmission) != 1 || r.bot.state.Requests[0].ManualHash != hash {
+	dir := manualMovieDownloads + "/" + hash + "/Film (2024)"
+	if len(r.transmission) != 1 || r.bot.state.Requests[0].ManualHash != hash || r.transmission[0]["arguments"].(map[string]any)["download-dir"] != dir {
 		t.Fatal(r.transmission, r.messages)
 	}
 	restarted := newBot(r.bot.cfg, r.server.Client())
@@ -120,6 +122,35 @@ func TestManualMagnetConfirmationAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.bot = restarted
+	r.transmissionReply = map[string]any{"torrents": []map[string]any{{"name": "Unparseable title", "downloadDir": dir, "percentDone": 1}}}
+	file := dir + "/Unparseable title/nested/Разрушение.1080p. Ton.mkv"
+	movie := func(id int) map[string]any { return map[string]any{"id": id} }
+	r.manualFiles = []map[string]any{
+		{"path": file, "movie": movie(81), "folderName": "Film (2024)", "quality": map[string]any{"quality": map[string]any{"id": 7}}, "languages": []map[string]any{{"id": 1}}},
+		{"path": dir + "/sample.mkv", "movie": movie(81), "rejections": []map[string]any{{"reason": "Sample"}}},
+		{"path": dir + "/wrong.mkv", "movie": movie(82)},
+		{"path": dir + "/../outside.mkv", "movie": movie(81)},
+	}
+	if err := r.bot.pollMagnets(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCall(r.calls, "/manualimport?folder="+url.QueryEscape(dir)+"&filterExistingFiles=true") || len(r.manualReprocess) != 0 || len(r.added) != 1 || r.added[0]["name"] != "ManualImport" || r.added[0]["importMode"] != "copy" {
+		t.Fatal(r.calls, r.added)
+	}
+	files := maps(r.added[0]["files"])
+	if len(files) != 1 || files[0]["path"] != file || files[0]["folderName"] != "Film (2024)" || number(files[0]["movieId"]) != 81 || files[0]["downloadId"] != hash {
+		t.Fatal(files)
+	}
+	if err := r.bot.pollMagnets(); err != nil || len(r.added) != 1 {
+		t.Fatal("duplicate import", err, r.added)
+	}
+}
+
+func TestLegacyManualMagnetReprocess(t *testing.T) {
+	r := setup(t)
+	requestFixture(r)
+	hash, _ := parseMagnet(testMagnet)
+	r.bot.state.Requests[0].ManualHash = hash
 	r.transmissionReply = map[string]any{"torrents": []map[string]any{{"name": "Unparseable title", "downloadDir": "/downloads/complete", "percentDone": 1}}}
 	r.manualFiles = []map[string]any{{"path": "/downloads/complete/Unparseable title/video.mkv", "quality": map[string]any{"quality": map[string]any{"id": 7}}, "languages": []map[string]any{{"id": 1}}, "rejections": []any{}}}
 	if err := r.bot.pollMagnets(); err != nil {
@@ -145,6 +176,26 @@ func TestManualMagnetConfirmationAndImport(t *testing.T) {
 	}
 	if len(r.added) != 1 {
 		t.Fatal("duplicate import")
+	}
+}
+
+func TestLegacyUnparseableMagnetNeedsReview(t *testing.T) {
+	r := setup(t)
+	requestFixture(r)
+	r.bot.state.Requests[0].ManualHash = strings.Repeat("a", 40)
+	r.transmissionReply = map[string]any{"torrents": []map[string]any{{"name": "Разрушение.1080p. Ton.mkv", "downloadDir": "/downloads/complete", "percentDone": 1}}}
+	r.manualFiles = []map[string]any{{"path": "/downloads/complete/Разрушение.1080p. Ton.mkv", "rejections": []map[string]any{{"reason": "Unknown Movie"}}}}
+	r.manualStatus = 503
+	if err := r.bot.pollMagnets(); err == nil || r.bot.state.Requests[0].ManualImport || len(r.messages) != 0 {
+		t.Fatal("temporary failure should be retried", err, r.messages)
+	}
+	r.manualStatus = 500
+	if err := r.bot.pollMagnets(); err != nil || !r.bot.state.Requests[0].ManualImport || len(r.added) != 0 || len(r.messages) != 1 || !strings.Contains(r.messages[0], "Review Manual Import") {
+		t.Fatal(err, r.added, r.messages)
+	}
+	calls := len(r.calls)
+	if err := r.bot.pollMagnets(); err != nil || len(r.calls) != calls {
+		t.Fatal("reviewed download should not retry", err, r.calls)
 	}
 }
 

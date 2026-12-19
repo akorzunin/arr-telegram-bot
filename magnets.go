@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
+
+const manualMovieDownloads = "/downloads/incoming/manual-movies"
 
 func parseMagnet(link string) (string, error) {
 	u, err := url.Parse(link)
@@ -114,7 +117,41 @@ func (b *Bot) addMagnet(v *Selection) error {
 		} `json:"torrent-added"`
 		Duplicate map[string]any `json:"torrent-duplicate"`
 	}
-	if err = b.transmissionRPC("torrent-add", map[string]any{"filename": v.Magnet, "paused": false}, &result); err != nil {
+	args := map[string]any{"filename": v.Magnet, "paused": false}
+	if r.Kind == "movie" {
+		hash, err := parseMagnet(v.Magnet)
+		if err != nil {
+			return err
+		}
+		var movie struct {
+			Title string `json:"title"`
+			Year  int    `json:"year"`
+		}
+		if err := b.arr(r.Kind, fmt.Sprintf("/%d", r.ItemID), nil, "", &movie); err != nil {
+			return err
+		}
+		title := strings.TrimSpace(strings.Map(func(c rune) rune {
+			if unicode.IsControl(c) || strings.ContainsRune(`/\:*?"<>|`, c) {
+				return ' '
+			}
+			return c
+		}, movie.Title))
+		if title == "" || movie.Year <= 0 {
+			return b.send(v.Chat, "Radarr has no title or year for this movie. Check the movie in Radarr before adding a torrent.", nil)
+		}
+		// Use Radarr's title/year for matching, and isolate each torrent's files.
+		// Leave room for the year within the filesystem's component limit.
+		if len(title) > 240 {
+			for i := range title {
+				if i > 236 {
+					title = strings.TrimSpace(title[:i])
+					break
+				}
+			}
+		}
+		args["download-dir"] = filepath.Join(manualMovieDownloads, hash, fmt.Sprintf("%s (%d)", title, movie.Year))
+	}
+	if err = b.transmissionRPC("torrent-add", args, &result); err != nil {
 		return err
 	}
 	if result.Duplicate != nil {
@@ -153,26 +190,41 @@ func (b *Bot) pollMagnets() error {
 			continue
 		}
 		t := result.Torrents[0]
-		folder := filepath.Join(t.Dir, filepath.Base(t.Name))
-		if !strings.HasPrefix(folder, "/downloads/") {
+		dir, name := filepath.Clean(t.Dir), filepath.Base(t.Name)
+		folder := filepath.Join(dir, name)
+		if !strings.HasPrefix(dir+"/", "/downloads/") || name == "." || name == ".." || name == "/" {
 			return fmt.Errorf("manual torrent outside ARR downloads mount")
 		}
-		// Passing downloadId requires ARR grab history, which manual torrents lack.
-		// Passing movieId without it scans the existing library instead of this folder.
-		path := "/manualimport?folder=" + url.QueryEscape(folder) + "&filterExistingFiles=true"
+		named := r.Kind == "movie" && filepath.Dir(dir) == manualMovieDownloads+"/"+r.ManualHash
+		scan := folder
+		if named {
+			// Radarr uses the wrapper title/year when inspecting otherwise unparseable
+			// filenames, including videos inside nested torrent folders.
+			scan = dir
+		}
+		// Passing downloadId requires ARR grab history; passing movieId without it
+		// would scan the movie's existing library files instead of the download.
+		path := "/manualimport?folder=" + url.QueryEscape(scan) + "&filterExistingFiles=true"
 		var files []map[string]any
 		if err := b.arr(r.Kind, path, nil, "", &files); err != nil {
 			return err
 		}
-		if r.Kind == "movie" && len(files) > 0 {
+		if r.Kind == "movie" && !named && len(files) > 0 {
 			items := []map[string]any{}
+			unknown := false
 			for _, f := range files {
 				items = append(items, map[string]any{"path": f["path"], "movieId": r.ItemID, "quality": f["quality"], "languages": f["languages"], "releaseGroup": f["releaseGroup"]})
+				for _, rejection := range maps(f["rejections"]) {
+					unknown = unknown || rejection["reason"] == "Unknown Movie"
+				}
 			}
-			// Reprocessing is read-only: map even an unparseable/Cyrillic release name
-			// to the selected movie, retaining ARR's sample/corruption checks.
+			// Older downloads have no title wrapper. Radarr can revalidate the
+			// explicit mapping, but throws HTTP 500 on unparseable files.
 			if err := b.arr(r.Kind, "/manualimport", items, "POST", &files); err != nil {
-				return err
+				if !unknown || err.Error() != "HTTP 500" {
+					return err
+				}
+				files = nil // Report that this download needs review instead of retrying forever.
 			}
 		}
 		selected := []map[string]any{}
@@ -183,6 +235,15 @@ func (b *Bot) pollMagnets() error {
 			}
 			file := map[string]any{"path": f["path"], "quality": f["quality"], "languages": f["languages"], "releaseGroup": f["releaseGroup"], "downloadId": r.ManualHash}
 			if r.Kind == "movie" {
+				if named {
+					movie, _ := f["movie"].(map[string]any)
+					path, _ := f["path"].(string)
+					if number(movie["id"]) != r.ItemID || !strings.HasPrefix(filepath.Clean(path), dir+"/") {
+						continue
+					}
+					file["folderName"] = f["folderName"]
+					file["indexerFlags"] = number(f["indexerFlags"])
+				}
 				file["movieId"] = r.ItemID
 			} else {
 				series, _ := f["series"].(map[string]any)

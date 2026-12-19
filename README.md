@@ -59,10 +59,13 @@ Existing ARR downloads and already-existing Transmission torrents are not duplic
 
 The bot persists the torrent hash, tracks progress in Downloads, and imports after
 completion through ARR's manual-import API using copy mode (torrent data remains
-available for seeding). Movies are explicitly mapped to the selected item even if
-release names are unparseable. Series files must already resolve to the selected
-series and season. Rejected files and ambiguous multi-movie packs require review
-in ARR; nothing is forcibly imported. One manual torrent is tracked per request;
+available for seeding). Manual movie torrents download under
+`/downloads/incoming/manual-movies/<torrent hash>/<title> (<year>)` so Radarr can
+recognize the selected movie even when the torrent filename is unparseable. The bot
+only imports files Radarr accepts for the selected movie. Series files must resolve
+to the selected series and season. Rejected or ambiguous files, including older
+unparseable downloads, require review in ARR instead of repeated import attempts.
+One manual torrent is tracked per request;
 review it in ARR/Transmission before attempting another. An uncertain import
 submission is not automatically replayed. The current stack shares `/downloads`
 between Transmission and ARR; other mount layouts require path mapping first.
