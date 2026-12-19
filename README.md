@@ -30,6 +30,12 @@ Build: `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o arr-telegram-bot .`
 
 Send a plain title to search both apps, `/movie TITLE`, or `/series TITLE S02` (also `season 2`). At most five results per app; select, then confirm within 15 minutes. A series defaults to season 1. A new movie searches immediately. A confirmed re-request of an existing movie with no file and no active/pending ARR queue entry re-enables monitoring and runs `MoviesSearch`, preserving its profile and path. With language support disabled, movies with files or active queue entries are left unchanged. With language support enabled, downloaded titles enter the confirmed language-management flow; active downloads are not duplicated. A new series monitors only the requested season; an existing series monitors the requested season and its episodes, and queues `SeasonSearch`. The bot checks history `downloadFolderImported` events; it sends a chat notification only for tracked request IDs and requested episode selections. For a new series, the episode's season is checked via Sonarr before notifying. A startup history high-water mark prevents old imports from being attributed to later requests. An unsuccessful Telegram send leaves the checkpoint behind for a later retry (successful sends can still duplicate if the process crashes between Telegram acceptance and durable checkpoint). An update offset is written before handling each update, as in the Python bot: crashes can drop an unhandled request but cannot replay an add.
 
+If an initial download search has no active or pending release after five minutes
+and the request is still missing files, the bot sends a **Provide magnet link**
+button for that request. The timeout does not cancel the search or disable
+monitoring. The timer and notification state survive restarts; requests saved
+before this feature are not timed retroactively.
+
 ### Buttons and item IDs
 
 `/start` or `/menu` opens a persistent keyboard: **My requests**, **Downloads**,
@@ -107,8 +113,8 @@ Browsing shows at most 20 matches; narrow the title to find additional entries.
 
 - `/requests` lists all active (including completed) request records with item buttons.
 - `/active` (alias `/downloads`) lists this private chat's saved bot requests with
-  ARR queue status/progress, or a waiting/no-eligible-release message when files
-  are missing but no torrent is active. Completed requests without a queue entry
+  ARR queue status/progress, or a waiting/timed-out status when files are missing
+  but no torrent is active. Completed requests without a queue entry
   and cancelled requests are hidden. Downloads added outside the bot are not shown.
 - `/cancel NUMBER` uses the stable request number from `/active` and requires a
   user/chat-bound confirmation within 15 minutes. It disables monitoring for the

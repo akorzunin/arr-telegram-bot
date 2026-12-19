@@ -366,6 +366,10 @@ func (b *Bot) recordLanguageRequest(record RequestRecord) error {
 			if len(record.EpisodeIDs) > 0 {
 				r.EpisodeIDs = record.EpisodeIDs
 			}
+			if record.SearchDeadline != 0 {
+				r.SearchDeadline = record.SearchDeadline
+				r.SearchTimedOut = false
+			}
 			return b.save()
 		}
 	}

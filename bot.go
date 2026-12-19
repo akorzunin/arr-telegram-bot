@@ -43,6 +43,8 @@ type RequestRecord struct {
 	EpisodeIDs      []int            `json:"episode_ids,omitempty"`
 	Notified        []int            `json:"notified,omitempty"`
 	Cancelled       bool             `json:"cancelled,omitempty"`
+	SearchDeadline  int64            `json:"search_deadline,omitempty"` // Unix seconds; zero when no search is being watched.
+	SearchTimedOut  bool             `json:"search_timed_out,omitempty"`
 	Language        string           `json:"language,omitempty"`
 	SubsApplied     bool             `json:"subs_applied,omitempty"`
 	LanguageChanged int64            `json:"language_changed,omitempty"`
@@ -592,13 +594,14 @@ func (b *Bot) add(v *Selection) error {
 			return errors.New("ARR response missing item ID")
 		}
 	}
-	if err := b.recordRequest(RequestRecord{Kind: v.Kind, ItemID: id, Season: v.Season, Chat: v.Chat, Label: v.Label, EpisodeIDs: episodeIDs, Language: languageDefault(v.Language)}); err != nil {
+	if err := b.recordRequest(RequestRecord{Kind: v.Kind, ItemID: id, Season: v.Season, Chat: v.Chat, Label: v.Label, EpisodeIDs: episodeIDs, Language: languageDefault(v.Language), SearchDeadline: time.Now().Add(searchTimeout).Unix()}); err != nil {
 		return err
 	}
+	text := fmt.Sprintf("Requested %s. I’ll let you know if no release is queued after %d minutes.", v.Label, int(searchTimeout/time.Minute))
 	if b.cfg.PreparationDir != "" {
-		return b.send(v.Chat, fmt.Sprintf("Requested %s. I’ll download it, check compatibility, and prepare a streaming-friendly copy if needed. Originals are kept.", v.Label), nil)
+		text += " After import, I’ll check compatibility and prepare a streaming-friendly copy if needed. Originals are kept."
 	}
-	return b.send(v.Chat, fmt.Sprintf("Requested %s. Search queued; availability depends on your indexers. Jellyfin can see it after download and import.", v.Label), nil)
+	return b.send(v.Chat, text, nil)
 }
 func (b *Bot) handle(u Update) error {
 	var from User

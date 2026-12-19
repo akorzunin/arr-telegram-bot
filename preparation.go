@@ -103,11 +103,16 @@ func (b *Bot) recordRequest(record RequestRecord) error {
 	if b.languagesEnabled() && record.Language != "" {
 		return b.recordLanguageRequest(record)
 	}
-	if b.cfg.PreparationDir != "" {
-		for i, existing := range b.state.Requests {
+	if b.cfg.PreparationDir != "" || record.SearchDeadline != 0 {
+		for i := range b.state.Requests {
+			existing := &b.state.Requests[i]
 			if !existing.Cancelled && existing.Kind == record.Kind && existing.ItemID == record.ItemID && existing.Season == record.Season && existing.Chat == record.Chat {
 				if len(record.EpisodeIDs) > 0 {
-					b.state.Requests[i].EpisodeIDs = record.EpisodeIDs
+					existing.EpisodeIDs = record.EpisodeIDs
+				}
+				if record.SearchDeadline != 0 {
+					existing.SearchDeadline = record.SearchDeadline
+					existing.SearchTimedOut = false
 				}
 				return b.save()
 			}

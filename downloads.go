@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const searchTimeout = 5 * time.Minute
+
 func (b *Bot) queue(kind string) ([]map[string]any, error) {
 	var rows []map[string]any
 	for page := 1; page <= 100; page++ {
@@ -183,8 +185,12 @@ func (b *Bot) active(chat int64) error {
 						continue
 					}
 				}
+			} else if req.SearchTimedOut {
+				lines = append(lines, fmt.Sprintf("No active torrent: search timed out. Provide a magnet link with /set %d MAGNET_LINK.", i+1))
+			} else if req.SearchDeadline != 0 {
+				lines = append(lines, "No active torrent: waiting for the automatic search.")
 			} else {
-				lines = append(lines, "No active torrent: search pending or no eligible release found.")
+				lines = append(lines, fmt.Sprintf("No active torrent. Provide a magnet link with /set %d MAGNET_LINK.", i+1))
 			}
 		}
 		for _, ref := range req.Preparation {
@@ -233,6 +239,67 @@ func (b *Bot) active(chat int64) error {
 		chunk += line
 	}
 	return b.send(chat, chunk, [][]map[string]string{{{"text": "Manage requests", "callback_data": "requests:0"}}})
+}
+
+// Check ARR at the deadline, not on every poll. This is a notification timeout,
+// not a cancellation; ARR may still grab a release later.
+func (b *Bot) pollSearchTimeouts(now time.Time) error {
+	queues := map[string]struct {
+		rows []map[string]any
+		err  error
+	}{}
+	var errs error
+requests:
+	for i := range b.state.Requests {
+		r := &b.state.Requests[i]
+		if r.Cancelled || r.SearchDeadline == 0 || now.Unix() < r.SearchDeadline {
+			continue
+		}
+		hasDownload := b.hasManualTorrent(*r)
+		if !hasDownload {
+			q, ok := queues[r.Kind]
+			if !ok {
+				q.rows, q.err = b.queue(r.Kind)
+				queues[r.Kind] = q
+				errs = errors.Join(errs, q.err)
+			}
+			if q.err != nil {
+				continue
+			}
+			for _, row := range q.rows {
+				match, err := queueMatches(*r, row)
+				if err != nil {
+					errs = errors.Join(errs, err)
+					continue requests
+				}
+				if match {
+					hasDownload = true
+					break
+				}
+			}
+		}
+		if !hasDownload {
+			complete, err := b.requestComplete(*r)
+			if err != nil {
+				errs = errors.Join(errs, err)
+				continue
+			}
+			if !complete {
+				text := fmt.Sprintf("Search timed out for #%d %s. No active or pending release was found. You can provide a magnet link now. ARR may still find a release later.", i+1, r.Label)
+				buttons := [][]map[string]string{{{"text": "Provide magnet link", "callback_data": fmt.Sprintf("magnet:%d", i+1)}}}
+				if err := b.send(r.Chat, text, buttons); err != nil {
+					errs = errors.Join(errs, err)
+					continue
+				}
+				r.SearchTimedOut = true
+			}
+		}
+		r.SearchDeadline = 0
+		if err := b.save(); err != nil {
+			return errors.Join(errs, err)
+		}
+	}
+	return errs
 }
 
 func (b *Bot) requestComplete(req RequestRecord) (bool, error) {

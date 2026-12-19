@@ -28,6 +28,7 @@ type rig struct {
 	episodes          []map[string]any
 	queueMovie        []map[string]any
 	queueSeries       []map[string]any
+	failQueue         bool
 	transmission      []map[string]any
 	failRemove        bool
 	queueGone         bool
@@ -107,6 +108,10 @@ func (r *rig) serve(w http.ResponseWriter, q *http.Request) {
 			reply = r.seriesDetail
 		}
 	case path == "/api/v3/queue" && q.Method == "GET":
+		if r.failQueue {
+			w.WriteHeader(500)
+			return
+		}
 		rows := r.queueMovie
 		if q.Header.Get("X-Api-Key") == "series-secret" {
 			rows = r.queueSeries
@@ -284,7 +289,7 @@ func TestExistingSeasonRequest(t *testing.T) {
 	if !hasCall(r.calls, "PUT /api/v3/series/91") || !hasCall(r.calls, "PUT /api/v3/episode/monitor") || !hasCall(r.calls, "POST /api/v3/command") {
 		t.Fatalf("calls: %v", r.calls)
 	}
-	if len(r.bot.state.Requests) != 1 || r.bot.state.Requests[0].Season != 2 || r.bot.state.Requests[0].ItemID != 91 {
+	if len(r.bot.state.Requests) != 1 || r.bot.state.Requests[0].Season != 2 || r.bot.state.Requests[0].ItemID != 91 || r.bot.state.Requests[0].SearchDeadline == 0 {
 		t.Fatalf("tracking: %#v", r.bot.state.Requests)
 	}
 	if r.added[0]["monitorNewItems"] != "none" {

@@ -74,6 +74,16 @@ func (b *Bot) setMagnet(chat, user int64, text string) error {
 	return b.send(chat, fmt.Sprintf("Download this manually selected torrent for #%d %s?\n%s\nThis bypasses indexer quality/language checks. Verify the content yourself. Existing library files stay until import. Movie files are explicitly mapped to this item; series episodes must match the selected season. Ambiguous packs require manual import in ARR.", n, r.Label, name), [][]map[string]string{{{"text": "Download magnet", "callback_data": "magnetadd:" + key}, {"text": "Cancel", "callback_data": "cancel:" + key}}})
 }
 
+func (b *Bot) hasManualTorrent(r RequestRecord) bool {
+	// Linear lookup by scope; index manual torrents if request histories grow to thousands.
+	for _, existing := range b.state.Requests {
+		if !existing.Cancelled && existing.Kind == r.Kind && existing.ItemID == r.ItemID && existing.Season == r.Season && existing.ManualHash != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Bot) addMagnet(v *Selection) error {
 	_, r := b.request(v.Chat, fmt.Sprint(v.RequestNumber))
 	if r == nil {
@@ -82,10 +92,8 @@ func (b *Bot) addMagnet(v *Selection) error {
 	if b.cleanupPending(r.Kind, r.ItemID, r.Season) {
 		return b.send(v.Chat, "Cleanup is pending; wait before downloading.", nil)
 	}
-	for _, existing := range b.state.Requests {
-		if !existing.Cancelled && existing.Kind == r.Kind && existing.ItemID == r.ItemID && existing.Season == r.Season && existing.ManualHash != "" {
-			return b.send(v.Chat, "A manual torrent is already tracked for this item. Check Downloads or ARR before adding another.", nil)
-		}
+	if b.hasManualTorrent(*r) {
+		return b.send(v.Chat, "A manual torrent is already tracked for this item. Check Downloads or ARR before adding another.", nil)
 	}
 	rows, err := b.queue(r.Kind)
 	if err != nil {
